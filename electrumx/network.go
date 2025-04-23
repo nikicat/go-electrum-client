@@ -479,13 +479,13 @@ func (sc *ServerConn) Banner(ctx context.Context) (string, error) {
 
 // ServerFeatures represents the result of a server features requests.
 type ServerFeatures struct {
-	Genesis  string                       `json:"genesis_hash"`
-	Hosts    map[string]map[string]uint32 `json:"hosts"` // e.g. {"host.com": {"tcp_port": 51001, "ssl_port": 51002}}, may be unset!
-	ProtoMax string                       `json:"protocol_max"`
-	ProtoMin string                       `json:"protocol_min"`
-	Pruning  any                          `json:"pruning,omitempty"` // supposedly an integer, but maybe a string or even JSON null
-	Version  string                       `json:"server_version"`    // server software version, not proto
-	HashFunc string                       `json:"hash_function"`     // e.g. sha256
+	Genesis string `json:"genesis_hash"`
+	// Hosts    map[string]map[string]uint32 `json:"hosts"` // e.g. {"host.com": {"tcp_port": 51001, "ssl_port": 51002}}, may be unset!
+	ProtoMax string `json:"protocol_max"`
+	ProtoMin string `json:"protocol_min"`
+	Pruning  any    `json:"pruning,omitempty"` // supposedly an integer, but maybe a string or even JSON null
+	Version  string `json:"server_version"`    // server software version, not proto
+	HashFunc string `json:"hash_function"`     // e.g. sha256
 	// Services []string                     `json:"services,omitempty"` // e.g. ["tcp://host.com:51001", "ssl://host.com:51002"]
 }
 
