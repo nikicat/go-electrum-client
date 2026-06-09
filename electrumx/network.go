@@ -127,12 +127,12 @@ func (sc *ServerConn) listen(ctx context.Context) {
 			}
 
 			if jsonResp.Method == "blockchain.headers.subscribe" {
-				sc.headersTipChangeNotify(ntfnParams.Params)
+				sc.headersTipChangeNotify(ctx, ntfnParams.Params)
 				continue
 			}
 
 			if jsonResp.Method == "blockchain.scripthash.subscribe" {
-				sc.scripthashStatusNotify(ntfnParams.Params)
+				sc.scripthashStatusNotify(ctx, ntfnParams.Params)
 				continue
 			}
 			sc.debug("Received notification for unknown method %s", jsonResp.Method)
@@ -365,7 +365,7 @@ func (sc *ServerConn) cancelRequests() {
 //
 // Which we decode into:
 // statusResult [ScriptHash, Status]
-func (sc *ServerConn) scripthashStatusNotify(raw json.RawMessage) {
+func (sc *ServerConn) scripthashStatusNotify(ctx context.Context, raw json.RawMessage) {
 	var strs [2]string
 	if err := json.Unmarshal(raw, &strs); err == nil && len(strs) == 2 {
 		statusResult := ScripthashStatusResult{
@@ -374,7 +374,14 @@ func (sc *ServerConn) scripthashStatusNotify(raw json.RawMessage) {
 		}
 		sc.scripthashNotifyMtx.Lock()
 		defer sc.scripthashNotifyMtx.Unlock()
-		sc.scripthashNotify <- &statusResult
+		// Guard the send with ctx: a blocked send can only be unblocked by a
+		// reader, so without this an abandoned-but-subscribed connection wedges
+		// the listen goroutine (and its ~2.5MB read buffer) forever — Shutdown
+		// cancels ctx but cannot interrupt a bare channel send.
+		select {
+		case sc.scripthashNotify <- &statusResult:
+		case <-ctx.Done():
+		}
 	} else {
 		sc.debug("Scripthash Status Notify\nError: %v\nRaw: %s\n", err, string(raw))
 	}
@@ -396,13 +403,21 @@ func (sc *ServerConn) closeScripthashNotify() {
 //
 // Which we decode into:
 // headersResults [{Height,Hex}{Height,Hex}...{Height,Hex}]
-func (sc *ServerConn) headersTipChangeNotify(raw json.RawMessage) {
+func (sc *ServerConn) headersTipChangeNotify(ctx context.Context, raw json.RawMessage) {
 	var headersResults []*HeadersNotifyResult
 	if err := json.Unmarshal(raw, &headersResults); err == nil {
 		sc.headersNotifyMtx.Lock()
 		defer sc.headersNotifyMtx.Unlock()
 		for _, r := range headersResults {
-			sc.headersNotify <- r
+			// Guard the send with ctx: a blocked send can only be unblocked by
+			// a reader, so without this an abandoned-but-subscribed connection
+			// wedges the listen goroutine (and its ~2.5MB read buffer) forever
+			// — Shutdown cancels ctx but cannot interrupt a bare channel send.
+			select {
+			case sc.headersNotify <- r:
+			case <-ctx.Done():
+				return
+			}
 		}
 	} else {
 		sc.debug("Headers Notify\nError: %v\nRaw: %s\n", err, string(raw))
