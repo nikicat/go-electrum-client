@@ -78,6 +78,16 @@ func (sc *ServerConn) nextID() uint64 {
 
 const newline = byte('\n')
 
+// readBufferSize is the listen loop's bufio read buffer. It is a syscall-
+// batching hint, NOT a maximum message size: bufio.Reader.ReadBytes
+// accumulates fragments across reads, so messages larger than the buffer (e.g.
+// a 2016-header batch, ~320 KiB of hex, or a long get_history) are still read
+// intact — they just take a few more reads. 64 KiB holds ordinary traffic
+// (notifications, tx/balance/history responses) in a single read. The previous
+// 2016*80*16 (~2.46 MiB) over-allocated ~40x per connection and, across a pool
+// of connections, dominated heap.
+const readBufferSize = 64 * 1024
+
 func (sc *ServerConn) listen(ctx context.Context) {
 	// listen is charged with sending on the response and notification channels.
 	// As such, only listen should close these channels, and only after the read
@@ -87,10 +97,7 @@ func (sc *ServerConn) listen(ctx context.Context) {
 	defer sc.closeHeadersNotify()    // close the single headers notify channel
 	defer sc.closeScripthashNotify() // close the single scripthash notify channel
 
-	// make a reader with a buffer big enough to handle initial sync download
-	// of block headers from ElectrumX -> client in chunks of 2016 headers for
-	// each request. Chunks * Header size * safety margin.
-	reader := bufio.NewReaderSize(sc.conn, 2016*80*16)
+	reader := bufio.NewReaderSize(sc.conn, readBufferSize)
 
 	for {
 		if ctx.Err() != nil {

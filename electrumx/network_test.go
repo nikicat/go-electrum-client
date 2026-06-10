@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -65,9 +66,9 @@ func newTestConn(sc *ServerConn, conn net.Conn, cancel context.CancelFunc) {
 // a still-subscribed connection but the block/address tracker has rotated to
 // another peer — the send blocks. Shutdown()/context cancellation CANNOT
 // interrupt a blocked channel send, and listen only checks ctx between reads,
-// so the goroutine is stranded forever, pinning its ~2.5 MB bufio read buffer
-// and the connection. listen must abort an in-flight notify send when the
-// connection context is cancelled.
+// so the goroutine is stranded forever, pinning its bufio read buffer and the
+// connection. listen must abort an in-flight notify send when the connection
+// context is cancelled.
 func assertListenReleasedOnShutdown(t *testing.T, notification string) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
@@ -98,6 +99,41 @@ func assertListenReleasedOnShutdown(t *testing.T, notification string) {
 		default:
 			t.Fatal("listen did not return after Shutdown: blocked on a notify send (goroutine + read-buffer leak)")
 		}
+	})
+}
+
+// TestListenReadsMessageLargerThanBuffer guards the reduced read buffer: a
+// single notification larger than readBufferSize must still be received intact,
+// because bufio.ReadBytes accumulates across reads (the buffer is a batching
+// hint, never a message-size cap).
+func TestListenReadsMessageLargerThanBuffer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// 2*readBufferSize bytes of hex => the message far exceeds the buffer.
+		bigHex := strings.Repeat("ab", readBufferSize)
+		msg := `{"jsonrpc":"2.0","method":"blockchain.headers.subscribe","params":[{"height":1,"hex":"` + bigHex + `"}]}` + "\n"
+
+		conn := &chanConn{reads: make(chan []byte, 1)}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var sc ServerConn
+		newTestConn(&sc, conn, cancel)
+		go sc.listen(ctx)
+
+		conn.reads <- []byte(msg)
+		synctest.Wait()
+
+		select {
+		case r := <-sc.headersNotify:
+			if r.Hex != bigHex {
+				t.Fatalf("header hex corrupted: got %d bytes, want %d", len(r.Hex), len(bigHex))
+			}
+		default:
+			t.Fatal("notification larger than read buffer was not delivered")
+		}
+
+		// Release the listen goroutine (EOF on next read) so the bubble drains.
+		close(conn.reads)
+		synctest.Wait()
 	})
 }
 
