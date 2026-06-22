@@ -2,6 +2,7 @@ package electrumx
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -137,11 +138,62 @@ func TestListenReadsMessageLargerThanBuffer(t *testing.T) {
 	})
 }
 
-func TestListenReleasedOnShutdownDuringHeadersNotify(t *testing.T) {
-	// One notification carrying two headers: the first fills the cap-1 buffer,
-	// the second blocks the listen goroutine on the send.
-	assertListenReleasedOnShutdown(t,
-		`{"jsonrpc":"2.0","method":"blockchain.headers.subscribe","params":[{"height":1,"hex":"00"},{"height":2,"hex":"00"}]}`+"\n")
+// TestHeadersNotifyOverwritesLatest guards the latest-value semantics of the
+// headers notify channel: a flood of header notifications with no consumer
+// draining the channel must NOT block the listen goroutine (headers are a
+// latest-tip-wins stream), and the channel must retain the NEWEST header,
+// overwriting older undelivered ones. Under the previous cap-1 blocking send
+// the second notification would wedge listen, so this fails against that code.
+func TestHeadersNotifyOverwritesLatest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := &chanConn{reads: make(chan []byte, 4)}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var sc ServerConn
+		newTestConn(&sc, conn, cancel)
+
+		listenStopped := make(chan struct{})
+		go func() {
+			sc.listen(ctx)
+			close(listenStopped)
+		}()
+
+		headerNotify := func(height int) string {
+			return fmt.Sprintf(`{"jsonrpc":"2.0","method":"blockchain.headers.subscribe","params":[{"height":%d,"hex":"00"}]}`+"\n", height)
+		}
+		// Tips 1..3 arrive while nobody reads headersNotify (cap 1).
+		const latest = 3
+		for h := 1; h <= latest; h++ {
+			conn.reads <- []byte(headerNotify(h))
+		}
+		synctest.Wait()
+
+		// Read the retained tip before releasing listen (its deferred
+		// closeHeadersNotify closes the channel on exit). Capture now, assert
+		// after the bubble is drained so a Fatal never strands listen.
+		var got *HeadersNotifyResult
+		select {
+		case got = <-sc.headersNotify:
+		default:
+		}
+
+		// listen processed all tips without blocking and is parked on the next
+		// read, not wedged on a send: EOF must release it.
+		close(conn.reads)
+		synctest.Wait()
+		select {
+		case <-listenStopped:
+		default:
+			t.Fatal("listen did not return on EOF (wedged on a notify send)")
+		}
+
+		if got == nil {
+			t.Fatal("no header retained in headersNotify")
+		}
+		if got.Height != latest {
+			t.Fatalf("headersNotify retained height %d, want newest (%d)", got.Height, latest)
+		}
+	})
 }
 
 func TestListenReleasedOnShutdownDuringScripthashNotify(t *testing.T) {

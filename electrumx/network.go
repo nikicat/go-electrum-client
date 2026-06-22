@@ -410,24 +410,43 @@ func (sc *ServerConn) closeScripthashNotify() {
 //
 // Which we decode into:
 // headersResults [{Height,Hex}{Height,Hex}...{Height,Hex}]
-func (sc *ServerConn) headersTipChangeNotify(ctx context.Context, raw json.RawMessage) {
+func (sc *ServerConn) headersTipChangeNotify(_ context.Context, raw json.RawMessage) {
 	var headersResults []*HeadersNotifyResult
-	if err := json.Unmarshal(raw, &headersResults); err == nil {
-		sc.headersNotifyMtx.Lock()
-		defer sc.headersNotifyMtx.Unlock()
-		for _, r := range headersResults {
-			// Guard the send with ctx: a blocked send can only be unblocked by
-			// a reader, so without this an abandoned-but-subscribed connection
-			// wedges the listen goroutine (and its ~2.5MB read buffer) forever
-			// — Shutdown cancels ctx but cannot interrupt a bare channel send.
+	if err := json.Unmarshal(raw, &headersResults); err != nil {
+		sc.debug("Headers Notify\nError: %v\nRaw: %s\n", err, string(raw))
+		return
+	}
+	sc.headersNotifyMtx.Lock()
+	defer sc.headersNotifyMtx.Unlock()
+	for _, r := range headersResults {
+		// Latest-value semantics: block headers are a single latest-tip-wins
+		// stream (a consumer that misses intermediate tips reconstructs them by
+		// walking back from the newest), so the listen goroutine must never
+		// block on the send. A consumer that has stopped reading — e.g. the pool
+		// keeps a still-subscribed connection after the block tracker rotated to
+		// another peer — would otherwise wedge listen (and pin its read buffer)
+		// on the cap-1 channel. Overwrite the slot with the newest header
+		// instead of blocking. listen is the sole sender, so the drain-then-send
+		// below cannot race another producer.
+		sc.storeLatestHeader(r)
+	}
+}
+
+// storeLatestHeader pushes r into the cap-1 headersNotify channel without ever
+// blocking, dropping any older undelivered header. Must be called only from the
+// listen goroutine (the single sender); a concurrent reader only ever drains
+// the slot, so after the default-drain the retried send always succeeds.
+func (sc *ServerConn) storeLatestHeader(r *HeadersNotifyResult) {
+	for {
+		select {
+		case sc.headersNotify <- r:
+			return
+		default:
 			select {
-			case sc.headersNotify <- r:
-			case <-ctx.Done():
-				return
+			case <-sc.headersNotify:
+			default:
 			}
 		}
-	} else {
-		sc.debug("Headers Notify\nError: %v\nRaw: %s\n", err, string(raw))
 	}
 }
 
