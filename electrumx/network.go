@@ -79,14 +79,40 @@ func (sc *ServerConn) nextID() uint64 {
 const newline = byte('\n')
 
 // readBufferSize is the listen loop's bufio read buffer. It is a syscall-
-// batching hint, NOT a maximum message size: bufio.Reader.ReadBytes
-// accumulates fragments across reads, so messages larger than the buffer (e.g.
-// a 2016-header batch, ~320 KiB of hex, or a long get_history) are still read
-// intact — they just take a few more reads. 64 KiB holds ordinary traffic
-// (notifications, tx/balance/history responses) in a single read. The previous
-// 2016*80*16 (~2.46 MiB) over-allocated ~40x per connection and, across a pool
-// of connections, dominated heap.
+// batching hint, NOT a maximum message size: readMessage accumulates
+// fragments across reads, up to maxMessageSize, so messages larger than the
+// buffer (e.g. a 2016-header batch, ~320 KiB of hex, or a long get_history)
+// are still read intact — they just take a few more reads. 64 KiB holds
+// ordinary traffic (notifications, tx/balance/history responses) in a single
+// read. The previous 2016*80*16 (~2.46 MiB) over-allocated ~40x per
+// connection and, across a pool of connections, dominated heap.
 const readBufferSize = 64 * 1024
+
+// The largest message the server may send, in bytes. Without a cap, a server
+// that streams a message with no end grows the read buffer without bound. The
+// cap must stay above the largest legitimate response. A 2016-header batch is
+// about 320 KiB of hex, and a long get_history is a few MiB. The exact value
+// is arbitrary.
+const maxMessageSize = 16 << 20
+
+// The error of a message longer than maxMessageSize.
+var errMessageTooLarge = errors.New("message too large")
+
+// Returns the next newline-terminated message from reader. Errors when the
+// read fails, or when the message is longer than maxMessageSize.
+func readMessage(reader *bufio.Reader) ([]byte, error) {
+	var msg []byte
+	for {
+		frag, err := reader.ReadSlice(newline)
+		if len(msg)+len(frag) > maxMessageSize {
+			return nil, fmt.Errorf("%w: over %d bytes", errMessageTooLarge, maxMessageSize)
+		}
+		msg = append(msg, frag...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return msg, err
+		}
+	}
+}
 
 func (sc *ServerConn) listen(ctx context.Context) {
 	// listen is charged with sending on the response and notification channels.
@@ -105,10 +131,10 @@ func (sc *ServerConn) listen(ctx context.Context) {
 		}
 
 		// read msg chunk from stream
-		msg, err := reader.ReadBytes(newline)
+		msg, err := readMessage(reader)
 		if err != nil {
 			if ctx.Err() == nil { // unexpected
-				sc.debug("ReadBytes: %v - conn closed", err)
+				sc.debug("readMessage: %v - conn closed", err)
 			}
 			sc.cancel()
 			return
@@ -167,7 +193,7 @@ func (sc *ServerConn) pinger(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		// listen => ReadBytes cannot wait forever. Reset the read deadline for
+		// listen => readMessage cannot wait forever. Reset the read deadline for
 		// the next ping's response, as the ping loop is running.
 		err := sc.conn.SetReadDeadline(time.Now().Add(pingInterval * 5 / 4))
 		if err != nil {

@@ -105,7 +105,7 @@ func assertListenReleasedOnShutdown(t *testing.T, notification string) {
 
 // TestListenReadsMessageLargerThanBuffer guards the reduced read buffer: a
 // single notification larger than readBufferSize must still be received intact,
-// because bufio.ReadBytes accumulates across reads (the buffer is a batching
+// because readMessage accumulates across reads (the buffer is a batching
 // hint, never a message-size cap).
 func TestListenReadsMessageLargerThanBuffer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -202,4 +202,44 @@ func TestListenReleasedOnShutdownDuringScripthashNotify(t *testing.T) {
 	assertListenReleasedOnShutdown(t,
 		`{"jsonrpc":"2.0","method":"blockchain.scripthash.subscribe","params":["aa","11"]}`+"\n"+
 			`{"jsonrpc":"2.0","method":"blockchain.scripthash.subscribe","params":["bb","22"]}`+"\n")
+}
+
+// Checks that a server streaming a message with no end cannot grow the read
+// buffer past the process's memory. listen closes the connection once the
+// message is longer than maxMessageSize.
+func TestListenDropsAnOversizedMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chunk = 1 << 20
+		const oversized = 2 * maxMessageSize
+		conn := &chanConn{reads: make(chan []byte)}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var sc ServerConn
+		newTestConn(&sc, conn, cancel)
+		listenStopped := make(chan struct{})
+		go func() {
+			sc.listen(ctx)
+			close(listenStopped)
+		}()
+
+		// One message with no newline, sent until listen stops reading it.
+		data := []byte(strings.Repeat("a", chunk))
+	send:
+		for sent := 0; sent < oversized; sent += chunk {
+			select {
+			case conn.reads <- data:
+			case <-listenStopped:
+				break send
+			}
+		}
+		synctest.Wait()
+
+		select {
+		case <-listenStopped:
+		default:
+			close(conn.reads) // release listen so the bubble drains
+			synctest.Wait()
+			t.Fatalf("listen still reads a message of %d bytes", oversized)
+		}
+	})
 }
