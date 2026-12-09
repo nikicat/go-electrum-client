@@ -245,9 +245,8 @@ func TestListenDropsAnOversizedMessage(t *testing.T) {
 	})
 }
 
-// ConnectServer opens its connection with ConnectOpts.Dial when it is set, so
-// that a test can serve electrum over an in-memory pipe.
 func TestConnectServerDialsWithDial(t *testing.T) {
+	const addr, proto = "fake:50001", "1.4"
 	client, server := net.Pipe()
 	defer server.Close()
 	go func() {
@@ -257,24 +256,24 @@ func TestConnectServerDialsWithDial(t *testing.T) {
 		if err := json.NewDecoder(server).Decode(&req); err != nil {
 			return
 		}
-		fmt.Fprintf(server, `{"jsonrpc":"2.0","id":%d,"result":["fake 1.0","1.4"]}`+"\n", req.ID)
+		fmt.Fprintf(server, `{"jsonrpc":"2.0","id":%d,"result":["fake 1.0",%q]}`+"\n", req.ID, proto)
 	}()
 	var dialed string
-	opts := &ConnectOpts{Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
-		dialed = addr
+	opts := &ConnectOpts{Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+		dialed = address
 		return client, nil
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sc, err := ConnectServer(ctx, ctx, "fake:50001", opts)
+	sc, err := ConnectServer(ctx, ctx, addr, opts)
 	if err != nil {
 		t.Fatalf("ConnectServer: %v", err)
 	}
 	defer sc.Shutdown()
-	if dialed != "fake:50001" {
-		t.Fatalf("Dial got address %q, want fake:50001", dialed)
+	if dialed != addr {
+		t.Fatalf("Dial got address %q, want %q", dialed, addr)
 	}
-	if sc.Proto() != "1.4" {
-		t.Fatalf("negotiated protocol %q, want 1.4", sc.Proto())
+	if sc.Proto() != proto {
+		t.Fatalf("negotiated protocol %q, want %q", sc.Proto(), proto)
 	}
 }
