@@ -1,5 +1,6 @@
 ---
 status: todo
+tags: [refactor, unsmell]
 ---
 # The notify mutexes guard nothing shared
 

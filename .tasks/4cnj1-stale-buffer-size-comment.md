@@ -1,5 +1,6 @@
 ---
 status: todo
+tags: [refactor, unsmell]
 ---
 # A comment gives a stale read-buffer size
 

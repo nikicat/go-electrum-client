@@ -1,5 +1,6 @@
 ---
 status: todo
+tags: [refactor, unsmell]
 ---
 # 39 docs open with their declaration's name
 

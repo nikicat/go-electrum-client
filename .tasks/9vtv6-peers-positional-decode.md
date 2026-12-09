@@ -1,5 +1,6 @@
 ---
 status: todo
+tags: [refactor, unsmell]
 ---
 # Peers reads its reply by position
 

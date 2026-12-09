@@ -1,5 +1,6 @@
 ---
 status: todo
+tags: [refactor, unsmell]
 ---
 # ServerConn.reqID is a plain uint64 used atomically
 

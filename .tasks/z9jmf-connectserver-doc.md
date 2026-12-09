@@ -1,5 +1,6 @@
 ---
 status: todo
+tags: [refactor, unsmell]
 ---
 # ConnectServer's doc narrates shutdown and has no error contract
 

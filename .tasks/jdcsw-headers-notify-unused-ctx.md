@@ -1,5 +1,6 @@
 ---
 status: todo
+tags: [refactor, unsmell]
 ---
 # headersTipChangeNotify takes an unused ctx
 
