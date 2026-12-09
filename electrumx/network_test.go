@@ -2,6 +2,7 @@ package electrumx
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -242,4 +243,38 @@ func TestListenDropsAnOversizedMessage(t *testing.T) {
 			t.Fatalf("listen still reads a message of %d bytes", oversized)
 		}
 	})
+}
+
+// ConnectServer opens its connection with ConnectOpts.Dial when it is set, so
+// that a test can serve electrum over an in-memory pipe.
+func TestConnectServerDialsWithDial(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	go func() {
+		var req struct {
+			ID uint64 `json:"id"`
+		}
+		if err := json.NewDecoder(server).Decode(&req); err != nil {
+			return
+		}
+		fmt.Fprintf(server, `{"jsonrpc":"2.0","id":%d,"result":["fake 1.0","1.4"]}`+"\n", req.ID)
+	}()
+	var dialed string
+	opts := &ConnectOpts{Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = addr
+		return client, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sc, err := ConnectServer(ctx, ctx, "fake:50001", opts)
+	if err != nil {
+		t.Fatalf("ConnectServer: %v", err)
+	}
+	defer sc.Shutdown()
+	if dialed != "fake:50001" {
+		t.Fatalf("Dial got address %q, want fake:50001", dialed)
+	}
+	if sc.Proto() != "1.4" {
+		t.Fatalf("negotiated protocol %q, want 1.4", sc.Proto())
+	}
 }

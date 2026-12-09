@@ -262,6 +262,9 @@ type ConnectOpts struct {
 	TLSConfig   *tls.Config // nil means plain
 	TorProxy    string
 	DebugLogger Printer
+	// Opens the connection in place of a TCP dial, for example to an in-memory
+	// server in a test. TorProxy is ignored when Dial is set.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // ConnectServer connects to the electrum server at the given address. To close
@@ -271,13 +274,14 @@ type ConnectOpts struct {
 // reconnection functionality, as the caller should handle dropped connections
 // by potentially cycling to a different server.
 func ConnectServer(ctx, dialCtx context.Context, addr string, opts *ConnectOpts) (*ServerConn, error) {
-	var dial func(ctx context.Context, network, addr string) (net.Conn, error)
-	if opts.TorProxy != "" {
+	dial := opts.Dial
+	if dial == nil && opts.TorProxy != "" {
 		proxy := &socks.Proxy{
 			Addr: opts.TorProxy,
 		}
 		dial = proxy.DialContext
-	} else {
+	}
+	if dial == nil {
 		dial = new(net.Dialer).DialContext
 	}
 
