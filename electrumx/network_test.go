@@ -2,6 +2,7 @@ package electrumx
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -242,4 +243,37 @@ func TestListenDropsAnOversizedMessage(t *testing.T) {
 			t.Fatalf("listen still reads a message of %d bytes", oversized)
 		}
 	})
+}
+
+func TestConnectServerDialsWithDial(t *testing.T) {
+	const addr, proto = "fake:50001", "1.4"
+	client, server := net.Pipe()
+	defer server.Close()
+	go func() {
+		var req struct {
+			ID uint64 `json:"id"`
+		}
+		if err := json.NewDecoder(server).Decode(&req); err != nil {
+			return
+		}
+		fmt.Fprintf(server, `{"jsonrpc":"2.0","id":%d,"result":["fake 1.0",%q]}`+"\n", req.ID, proto)
+	}()
+	var dialed string
+	opts := &ConnectOpts{Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+		dialed = address
+		return client, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sc, err := ConnectServer(ctx, ctx, addr, opts)
+	if err != nil {
+		t.Fatalf("ConnectServer: %v", err)
+	}
+	defer sc.Shutdown()
+	if dialed != addr {
+		t.Fatalf("Dial got address %q, want %q", dialed, addr)
+	}
+	if sc.Proto() != proto {
+		t.Fatalf("negotiated protocol %q, want %q", sc.Proto(), proto)
+	}
 }

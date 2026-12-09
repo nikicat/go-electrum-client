@@ -258,10 +258,27 @@ func (sc *ServerConn) negotiateVersion(ctx context.Context) (string, error) {
 	return vers[1], nil
 }
 
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
 type ConnectOpts struct {
 	TLSConfig   *tls.Config // nil means plain
-	TorProxy    string
 	DebugLogger Printer
+	// Opens the connection to the server in place of a plain TCP dial.
+	// TLSConfig, when set, still runs its handshake over the connection.
+	Dial DialFunc
+}
+
+// Returns a Dial for ConnectOpts that connects through the Tor SOCKS proxy at
+// proxyAddr.
+func TorDialer(proxyAddr string) DialFunc {
+	return (&socks.Proxy{Addr: proxyAddr}).DialContext
+}
+
+func (opts *ConnectOpts) dialer() DialFunc {
+	if opts.Dial != nil {
+		return opts.Dial
+	}
+	return new(net.Dialer).DialContext
 }
 
 // ConnectServer connects to the electrum server at the given address. To close
@@ -271,17 +288,7 @@ type ConnectOpts struct {
 // reconnection functionality, as the caller should handle dropped connections
 // by potentially cycling to a different server.
 func ConnectServer(ctx, dialCtx context.Context, addr string, opts *ConnectOpts) (*ServerConn, error) {
-	var dial func(ctx context.Context, network, addr string) (net.Conn, error)
-	if opts.TorProxy != "" {
-		proxy := &socks.Proxy{
-			Addr: opts.TorProxy,
-		}
-		dial = proxy.DialContext
-	} else {
-		dial = new(net.Dialer).DialContext
-	}
-
-	conn, err := dial(dialCtx, "tcp", addr)
+	conn, err := opts.dialer()(dialCtx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
