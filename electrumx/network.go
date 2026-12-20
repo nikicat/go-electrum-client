@@ -211,7 +211,8 @@ func (sc *ServerConn) pinger(ctx context.Context) {
 }
 
 // negotiateVersion should only be called once, and before starting the listen
-// read loop. As such, this does not use the Request method.
+// read loop. As such, this does not use the Request method. It returns ctx's
+// cause once ctx ends, by cancel or deadline, while it waits on the server.
 func (sc *ServerConn) negotiateVersion(ctx context.Context) (string, error) {
 	reqMsg, err := prepareRequest(sc.nextID(), "server.version", positional{"Electrum", "1.4"})
 	if err != nil {
@@ -219,25 +220,22 @@ func (sc *ServerConn) negotiateVersion(ctx context.Context) (string, error) {
 	}
 	reqMsg = append(reqMsg, newline)
 
-	if err = sc.send(reqMsg); err != nil {
+	if err := sc.conn.SetWriteDeadline(time.Now().Add(sendTimeout)); err != nil {
 		return "", err
 	}
-
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := sc.conn.SetReadDeadline(deadline); err != nil {
-			return "", err
-		}
+	// Ends the exchange when ctx ends, at its deadline too: a deadline in the
+	// past fails the pending write or read at once. It is set after the write
+	// deadline, so that the write deadline cannot undo it.
+	stop := context.AfterFunc(ctx, func() { _ = sc.conn.SetDeadline(time.Unix(1, 0)) })
+	msg, err := sc.exchange(reqMsg)
+	if !stop() {
+		return "", context.Cause(ctx)
 	}
-
-	reader := bufio.NewReader(io.LimitReader(sc.conn, 1<<18))
-	msg, err := reader.ReadBytes(newline)
 	if err != nil {
 		return "", err
 	}
-
-	// Reset deadline to avoid disconnect
-	err = sc.conn.SetReadDeadline(time.Time{})
-	if err != nil {
+	// Reset deadlines to avoid disconnect
+	if err = sc.conn.SetDeadline(time.Time{}); err != nil {
 		return "", err
 	}
 
@@ -256,6 +254,17 @@ func (sc *ServerConn) negotiateVersion(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("unexpected version response: %v", vers)
 	}
 	return vers[1], nil
+}
+
+// Writes reqMsg and returns the line that the server answers, under the
+// connection's deadlines.
+func (sc *ServerConn) exchange(reqMsg []byte) ([]byte, error) {
+	sc.debug("Sending request [%s] %s", sc.conn.LocalAddr(), reqMsg[:len(reqMsg)-1])
+	if _, err := sc.conn.Write(reqMsg); err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReader(io.LimitReader(sc.conn, 1<<18))
+	return reader.ReadBytes(newline)
 }
 
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -358,8 +367,11 @@ func (sc *ServerConn) Done() <-chan struct{} {
 	return sc.done
 }
 
+// How long a write to the server may take.
+const sendTimeout = 7 * time.Second
+
 func (sc *ServerConn) send(msg []byte) error {
-	err := sc.conn.SetWriteDeadline(time.Now().Add(7 * time.Second))
+	err := sc.conn.SetWriteDeadline(time.Now().Add(sendTimeout))
 	if err != nil {
 		return err
 	}

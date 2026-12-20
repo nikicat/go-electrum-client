@@ -3,6 +3,7 @@ package electrumx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -276,4 +277,65 @@ func TestConnectServerDialsWithDial(t *testing.T) {
 	if sc.Proto() != proto {
 		t.Fatalf("negotiated protocol %q, want %q", sc.Proto(), proto)
 	}
+}
+
+// Checks that ConnectServer returns its dial context's cause once that ends,
+// while the version handshake waits on a server that never reads, or reads and
+// never answers.
+func TestConnectServerEndsTheHandshakeWithItsContext(t *testing.T) {
+	for _, reads := range []bool{false, true} {
+		t.Run(fmt.Sprintf("server reads: %v", reads), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client, server := net.Pipe()
+				defer server.Close()
+				if reads {
+					go func() { _, _ = io.Copy(io.Discard, server) }()
+				}
+				opts := &ConnectOpts{Dial: func(context.Context, string, string) (net.Conn, error) {
+					return client, nil
+				}}
+				ctx, cancel := context.WithCancel(context.Background())
+				connected := make(chan error, 1)
+				go func() {
+					_, err := ConnectServer(context.Background(), ctx, "fake:50001", opts)
+					connected <- err
+				}()
+				synctest.Wait()
+				select {
+				case err := <-connected:
+					t.Fatalf("ConnectServer returned before its context ended: %v", err)
+				default:
+				}
+				cancel()
+				synctest.Wait()
+				select {
+				case err := <-connected:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("ConnectServer returned %v, want context.Canceled", err)
+					}
+				default:
+					t.Fatal("ConnectServer still waits on the server after its context ended")
+				}
+			})
+		})
+	}
+}
+
+// Checks that ConnectServer returns context.DeadlineExceeded when its dial
+// context's deadline passes while the server never answers the handshake.
+func TestConnectServerEndsTheHandshakeAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer server.Close()
+		go func() { _, _ = io.Copy(io.Discard, server) }()
+		opts := &ConnectOpts{Dial: func(context.Context, string, string) (net.Conn, error) {
+			return client, nil
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, err := ConnectServer(context.Background(), ctx, "fake:50001", opts)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("ConnectServer returned %v, want context.DeadlineExceeded", err)
+		}
+	})
 }
